@@ -76,6 +76,128 @@ def rewrite_pipeline(text, consts, vals):
     return "\n".join(keep) + "\n"
 
 
+HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
+INCLUDE_RE = re.compile(r"^\s*include\s+(\S+)")
+INCLUDE_ANY_RE = re.compile(r"^(\s*)(#\s*)?include\s+(\S+)")
+SHADER_KEY_RE = re.compile(r"^\s*custom_shaders\s+(\S+)")
+Active = namedtuple("Active", "name conf pipeline consts flat")
+
+
+class DetectError(Exception):
+    pass
+
+
+def _key_re(key):
+    return re.compile(rf"^\s*{re.escape(key)}\s+(.*?)\s*$")
+
+
+def conf_get(lines, key):
+    """Last uncommented value of KEY in lines, or None."""
+    r, v = _key_re(key), None
+    for line in lines:
+        if m := r.match(line):
+            v = m[1]
+    return v
+
+
+def conf_set(text, key, value):
+    """Replace every uncommented KEY line; append if none."""
+    r, out, hit = _key_re(key), [], False
+    for line in text.splitlines():
+        if r.match(line):
+            line, hit = f"{key} {value}", True
+        out.append(line)
+    if not hit:
+        out.append(f"{key} {value}")
+    return "\n".join(out) + "\n"
+
+
+def _resolve(cfgdir, inc):
+    return os.path.normpath(os.path.join(cfgdir, os.path.expanduser(inc)))
+
+
+def flatten(path, cfgdir, seen=None):
+    """[(file, line)] of path with uncommented includes expanded in place (cycle-safe)."""
+    seen = set() if seen is None else seen
+    path = os.path.normpath(path)
+    if path in seen or not os.path.isfile(path):
+        return []
+    seen.add(path)
+    out = []
+    for line in read(path).splitlines():
+        m = INCLUDE_RE.match(line)
+        if m:
+            out += flatten(_resolve(cfgdir, m[1]), cfgdir, seen)
+        else:
+            out.append((path, line))
+    return out
+
+
+def detect(cfgdir=CFG):
+    """Active CRT config = file of the last custom_shaders line in the flattened kitty.conf."""
+    flat = flatten(os.path.join(cfgdir, "kitty.conf"), cfgdir)
+    hits = [(f, m[1]) for f, l in flat if (m := SHADER_KEY_RE.match(l))]
+    if not hits:
+        raise DetectError(f"no custom_shaders in {cfgdir}/kitty.conf include chain")
+    conf, name = hits[-1]
+    pipeline = os.path.join(cfgdir, "shaders", name + ".pipeline")
+    if not os.path.isfile(pipeline):
+        raise DetectError(f"missing {pipeline}")
+    tokens = [t for l in read(pipeline).splitlines() if (m := re.match(r"\s*shaders\s+(.*)", l))
+              for t in m[1].split("#")[0].split()]
+    consts = {}
+    for t in tokens:
+        slang = os.path.join(cfgdir, "shaders", t + ".slang")
+        if not os.path.isfile(slang):
+            raise DetectError(f"missing {slang}")
+        for k, v in parse_consts(read(slang)).items():
+            consts.setdefault(k, v)
+    if not consts:
+        raise DetectError(f"no float/float3 static consts in shaders of {pipeline}")
+    return Active(name, conf, pipeline, consts, [l for _, l in flat])
+
+
+def list_crt_configs(cfgdir):
+    """Stems of top-level *.conf (except kitty.conf) with an uncommented custom_shaders line."""
+    return sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(cfgdir, "*.conf"))
+                  if os.path.basename(p) != "kitty.conf"
+                  and any(SHADER_KEY_RE.match(l) for l in read(p).splitlines()))
+
+
+def switch_include(text, cfgdir, names, selected):
+    """Comment out includes of other listed configs, uncomment (or append) the selected one."""
+    listed = {_resolve(cfgdir, n + ".conf"): n for n in names}
+    out, found = [], False
+    for line in text.splitlines():
+        m = INCLUDE_ANY_RE.match(line)
+        n = m and listed.get(_resolve(cfgdir, m[3]))
+        if n == selected:
+            line, found = re.sub(r"^(\s*)#\s*", r"\1", line), True
+        elif n and not m[2]:
+            line = "# " + line
+        out.append(line)
+    if not found:
+        out.append(f"include ./{selected}.conf")
+    return "\n".join(out) + "\n"
+
+
+def srgb_to_linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def linear_to_srgb(c):
+    c = min(max(c, 0.0), 1.0)
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+
+def hex_to_linear3(h):
+    return tuple(srgb_to_linear(int(h[i:i + 2], 16) / 255) for i in (1, 3, 5))
+
+
+def linear3_to_hex(v):
+    return "#" + "".join(f"{round(linear_to_srgb(c) * 255):02x}" for c in v)
+
+
 # === ui ===
 
 # === selftest ===
@@ -150,6 +272,77 @@ endgroup
     assert "\nvar float CURVATURE" not in rewrite_pipeline(PIPE, c, defaults)
     assert rewrite_pipeline(PIPE, c, {**defaults, "CURVATURE": 0.75}).count("var float CURVATURE = 0.75") == 1
     assert fmt_var("float", "X", 1e-05) == "var float X = 1e-05"
+
+
+def _tree(root, files):
+    for rel, text in files.items():
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+
+@test
+def test_conf_get_set():
+    text = "cursor #111111\ncursor_text_color #000000\n# cursor #999999\n  cursor #222222\n"
+    assert conf_get(text.splitlines(), "cursor") == "#222222"
+    assert conf_get(text.splitlines(), "foreground") is None
+    assert conf_set(text, "cursor", "#abcdef") == \
+        "cursor #abcdef\ncursor_text_color #000000\n# cursor #999999\ncursor #abcdef\n"
+    assert conf_set("a 1\n", "font_size", "14") == "a 1\nfont_size 14\n"
+
+
+@test
+def test_color_roundtrip():
+    for h in ("#000000", "#ffffff", "#3ce77a", "#3cff7a", "#010203", "#808080"):
+        assert linear3_to_hex(hex_to_linear3(h)) == h, h
+    assert linear3_to_hex((0.045, 0.8, 0.2)) == "#3ce77c"  # controller ruling (brief said #3ce77a)
+    assert linear3_to_hex((2.0, -1.0, 0.0)) == "#ff0000"  # clamped
+
+
+@test
+def test_detect():
+    with tempfile.TemporaryDirectory() as d:
+        _tree(d, {
+            "kitty.conf": "include ./a.conf\n# include ./c.conf\ninclude sub/n.conf\nfont_size 18\n",
+            "a.conf": "custom_shaders aaa\n",
+            "sub/n.conf": "include ./b.conf\n",  # relative to cfgdir, not to sub/
+            "b.conf": "custom_shaders bbb\nforeground #111111\n",
+            "c.conf": "custom_shaders ccc\n",
+            "shaders/bbb.pipeline": "startgroup\n  shaders s1 s2  # two\nendgroup\n",
+            "shaders/s1.slang": "static const float A = 1.0f;\n",
+            "shaders/s2.slang": "static const float A = 9.0f;\nstatic const float3 C = float3(1.0f, 0.5f, 0.0f);\n",
+        })
+        a = detect(d)
+        assert a.name == "bbb" and a.conf == os.path.join(d, "b.conf"), a
+        assert a.pipeline == os.path.join(d, "shaders", "bbb.pipeline")
+        assert a.consts == {"A": ("float", 1.0), "C": ("float3", (1.0, 0.5, 0.0))}, a.consts
+        assert conf_get(a.flat, "font_size") == "18" and conf_get(a.flat, "foreground") == "#111111"
+        os.remove(os.path.join(d, "shaders", "s2.slang"))
+        try:
+            detect(d)
+            raise AssertionError("expected DetectError")
+        except DetectError as e:
+            assert "s2.slang" in str(e)
+        _tree(d, {"kitty.conf": "font_size 1\n"})
+        try:
+            detect(d)
+            raise AssertionError("expected DetectError")
+        except DetectError:
+            pass
+
+
+@test
+def test_list_and_switch():
+    with tempfile.TemporaryDirectory() as d:
+        _tree(d, {"kitty.conf": "", "a.conf": "custom_shaders a\n", "b.conf": "  custom_shaders b\n",
+                  "plain.conf": "font_size 9\n", "c.conf": "#custom_shaders c\n"})
+        names = list_crt_configs(d)
+        assert names == ["a", "b"], names
+        kc = "# include ./b.conf\ninclude ./a.conf\ninclude ./plain.conf\n# include files like this\n"
+        assert switch_include(kc, d, names, "b") == \
+            "include ./b.conf\n# include ./a.conf\ninclude ./plain.conf\n# include files like this\n"
+        assert switch_include("include ./a.conf\n", d, names, "b") == "# include ./a.conf\ninclude ./b.conf\n"
 
 
 if __name__ == "__main__":
