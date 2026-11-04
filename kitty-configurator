@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""kitty-configurator: live-tune the active kitty CRT shader config.
+
+Spec: docs/superpowers/specs/2026-11-04-kitty-configurator-design.md
+Run `kitty-configurator --selftest` for the pure-function checks.
+"""
+import contextlib
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections import namedtuple
+
+CFG = os.path.expanduser("~/.config/kitty")
+
+# === core ===
+CONST_RE = re.compile(r"^static const (float|float3) (\w+) = (.+?);", re.M)
+VAR_RE = re.compile(r"^\s*var\s+(float3?)\s+(\w+)\s*=\s*(.+?)\s*$")
+STARTGROUP_RE = re.compile(r"^\s*startgroup\b")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def parse_value(typ, src):
+    """'0.30f' -> 0.3; 'float3(a, b, c)' -> (a, b, c); None if unparseable."""
+    src = src.strip()
+    try:
+        if typ == "float":
+            return float(src.rstrip("fF"))
+        parts = [float(p.strip().rstrip("fF")) for p in re.fullmatch(r"float3\((.*)\)", src)[1].split(",")]
+        return tuple(parts) if len(parts) == 3 else None
+    except (ValueError, TypeError):  # TypeError: fullmatch returned None
+        return None
+
+
+def parse_consts(text):
+    """Ordered {NAME: (type, default)} for parseable float/float3 static consts."""
+    out = {}
+    for typ, name, src in CONST_RE.findall(text):
+        v = parse_value(typ, src)
+        if v is not None:
+            out.setdefault(name, (typ, v))
+    return out
+
+
+def current_values(text, consts):
+    """Defaults overlaid with matching `var` lines anywhere in the pipeline."""
+    vals = {n: d for n, (_, d) in consts.items()}
+    for line in text.splitlines():
+        m = VAR_RE.match(line)
+        if m and m[2] in consts:
+            v = parse_value(consts[m[2]][0], m[3])
+            if v is not None:
+                vals[m[2]] = v
+    return vals
+
+
+def fmt_var(typ, name, v):
+    if typ == "float":
+        return f"var float {name} = {v:.6g}"
+    return "var float3 {} = float3({:.6g}, {:.6g}, {:.6g})".format(name, *v)
+
+
+def rewrite_pipeline(text, consts, vals):
+    """Drop every owned var line; re-insert non-default ones before the first startgroup."""
+    keep = [l for l in text.splitlines() if not ((m := VAR_RE.match(l)) and m[2] in consts)]
+    owned = [fmt_var(t, n, vals[n]) for n, (t, d) in consts.items()
+             if fmt_var(t, n, vals[n]) != fmt_var(t, n, d)]  # compare formatted: no float-eq noise
+    i = next((i for i, l in enumerate(keep) if STARTGROUP_RE.match(l)), len(keep))
+    keep[i:i] = owned
+    return "\n".join(keep) + "\n"
+
+
+# === ui ===
+
+# === selftest ===
+TESTS = []
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+def selftest():
+    for fn in TESTS:
+        fn()
+        print("ok", fn.__name__)
+    print(f"{len(TESTS)} passed")
+
+
+SLANG = """\
+static const float CURVATURE = 0.30f;      // bulge
+static const float3 PHOSPHOR = float3(0.045f, 0.80f, 0.20f);
+static const int STEPS = 4;
+static const float BROKEN = 1.0f + X;
+"""
+
+PIPE = """\
+# comment
+#   var float CURVATURE = 0.4
+var int STEPS = 8
+var float CURVATURE = 0.5
+var float UNKNOWN = 2
+
+startgroup
+    var float3 PHOSPHOR = float3(1, 0, 0)
+    shaders retro-green
+endgroup
+"""
+
+
+@test
+def test_parse_consts():
+    c = parse_consts(SLANG)
+    assert c == {"CURVATURE": ("float", 0.3), "PHOSPHOR": ("float3", (0.045, 0.8, 0.2))}, c
+    assert list(c) == ["CURVATURE", "PHOSPHOR"]
+
+
+@test
+def test_current_values():
+    c = parse_consts(SLANG)
+    assert current_values(PIPE, c) == {"CURVATURE": 0.5, "PHOSPHOR": (1.0, 0.0, 0.0)}
+    assert current_values("startgroup\nendgroup\n", c) == {"CURVATURE": 0.3, "PHOSPHOR": (0.045, 0.8, 0.2)}
+
+
+@test
+def test_rewrite_pipeline():
+    c = parse_consts(SLANG)
+    vals = {"CURVATURE": 0.3, "PHOSPHOR": (1.0, 0.0, 0.0)}  # CURVATURE == default -> dropped
+    out = rewrite_pipeline(PIPE, c, vals)
+    assert out == """\
+# comment
+#   var float CURVATURE = 0.4
+var int STEPS = 8
+var float UNKNOWN = 2
+
+var float3 PHOSPHOR = float3(1, 0, 0)
+startgroup
+    shaders retro-green
+endgroup
+""", out
+    assert rewrite_pipeline(out, c, vals) == out  # idempotent
+    defaults = {n: d for n, (_, d) in c.items()}
+    assert "\nvar float CURVATURE" not in rewrite_pipeline(PIPE, c, defaults)
+    assert rewrite_pipeline(PIPE, c, {**defaults, "CURVATURE": 0.75}).count("var float CURVATURE = 0.75") == 1
+    assert fmt_var("float", "X", 1e-05) == "var float X = 1e-05"
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--selftest"]:
+        selftest()
+    else:
+        sys.exit("usage: kitty-configurator --selftest")
