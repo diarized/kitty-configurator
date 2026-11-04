@@ -397,10 +397,13 @@ class App:
         if name == self.act.name:
             return
         kc = os.path.join(CFG, "kitty.conf")
+        old = read(kc)
         try:
-            self.write(kc, switch_include(read(kc), CFG, list_crt_configs(CFG), name))
+            self.write(kc, switch_include(old, CFG, list_crt_configs(CFG), name))
             self.load()
         except (OSError, DetectError) as e:
+            with contextlib.suppress(OSError):
+                atomic_write(kc, old)  # don't leave kitty.conf switched while the UI shows the old config
             self.choice.set(self.act.name)
             messagebox.showerror(TITLE, str(e))
             return
