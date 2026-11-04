@@ -11,6 +11,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import tkinter as tk
+from tkinter import colorchooser, messagebox, simpledialog, ttk
 from collections import namedtuple
 
 CFG = os.path.expanduser("~/.config/kitty")
@@ -236,6 +238,229 @@ def clone_config(cfgdir, act, new):
 
 
 # === ui ===
+TITLE = "kitty-configurator"
+CONF_COLORS = ("foreground", "background", "cursor", "cursor_text_color",
+               "selection_foreground", "selection_background")
+RANGES = {  # name: (lo, hi, step); others fall back to slider_range()
+    "CURVATURE": (0, 1.5, 0.01), "MARGIN": (0, 0.05, 0.001), "CORNER_RADIUS": (0, 100, 1),
+    "SATURATION": (0, 1, 0.01), "GLOW_RADIUS": (0, 20, 0.5), "GLOW_STRENGTH": (0, 2, 0.01),
+    "AMBIENT": (0, 0.1, 0.001), "SCANLINES": (0, 1, 0.01), "SCAN_PERIOD": (1, 8, 0.5),
+    "NOISE": (0, 0.5, 0.005), "FLICKER": (0, 0.2, 0.005), "VIGNETTE": (0, 1.5, 0.01),
+    "CONTRAST": (0.5, 2, 0.01), "BRIGHTNESS": (0.2, 2, 0.01),
+}
+
+
+def slider_range(name, default):
+    if name in RANGES:
+        return RANGES[name]
+    hi = max(1.0, 2 * default)
+    return 0.0, hi, hi / 200
+
+
+class App:
+    def __init__(self, root):
+        self.root, self.snap, self.pending, self.conf_changes, self.body = root, {}, None, {}, None
+        top = ttk.Frame(root, padding=6)
+        top.pack(fill="x")
+        self.choice = tk.StringVar()
+        self.combo = ttk.Combobox(top, textvariable=self.choice, state="readonly", width=20)
+        self.combo.bind("<<ComboboxSelected>>", lambda _e: self.switch(self.choice.get()))
+        self.combo.pack(side="left")
+        for text, cmd in (("Save as…", self.save_as), ("Revert", self.revert), ("Defaults", self.defaults)):
+            ttk.Button(top, text=text, command=cmd).pack(side="left", padx=2)
+        self.status = ttk.Label(top)
+        self.status.pack(side="left", padx=8)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.load()
+
+    # --- building -------------------------------------------------------
+    def load(self):
+        """(Re)detect the active config and rebuild every control from disk."""
+        act = self.act = detect()
+        self.vals = current_values(read(act.pipeline), act.consts)
+        own = read(act.conf).splitlines()
+        self.combo["values"] = list_crt_configs(CFG)
+        self.choice.set(act.name)
+        if self.body:
+            self.body.destroy()
+        self.body = ttk.Frame(self.root, padding=6)
+        self.body.pack(fill="both", expand=True)
+
+        sliders = ttk.Frame(self.body)
+        sliders.pack(fill="x")
+        sliders.columnconfigure((0, 1), weight=1)
+        fs = conf_get(own, "font_size")
+        start = float(fs or conf_get(act.flat, "font_size") or 11)  # effective value if unset here
+        self.font_scale = self.slider(sliders, 0, "font_size" + ("" if fs else " (unset)"),
+                                      start, (8, 40, 0.5), self.set_font)
+        floats = [n for n, (t, _) in act.consts.items() if t == "float"]
+        for i, n in enumerate(floats, 1):
+            self.slider(sliders, i, n, self.vals[n], slider_range(n, act.consts[n][1]),
+                        lambda v, n=n: self.set_const(n, v))
+
+        colors = ttk.Frame(self.body)
+        colors.pack(fill="x", pady=(8, 0))
+        colors.columnconfigure((0, 1), weight=1)
+        rows = [(n, linear3_to_hex(self.vals[n]), lambda h, n=n: self.set_const(n, hex_to_linear3(h)))
+                for n, (t, _) in act.consts.items() if t == "float3"]
+        rows += [(k, conf_get(own, k), lambda h, k=k: self.set_conf(k, h)) for k in CONF_COLORS]
+        for i, row in enumerate(rows):
+            self.color_row(colors, i, *row)
+
+    def slider(self, parent, i, label, value, rng, on_change):
+        lo, hi, step = rng
+        var, last = tk.DoubleVar(value=value), [value]
+
+        def changed(_):
+            v = var.get()
+            if abs(v - last[0]) >= step / 2:  # ignore Tk's creation-time callback and rounding
+                last[0] = v
+                on_change(v)
+
+        s = tk.Scale(parent, label=label, from_=min(lo, value), to=max(hi, value), resolution=step,
+                     orient="horizontal", variable=var, length=300, command=changed)
+        s.grid(row=i // 2, column=i % 2, sticky="ew", padx=4)
+        return s
+
+    def color_row(self, parent, i, label, hexval, on_pick):
+        row = ttk.Frame(parent)
+        row.grid(row=i // 2, column=i % 2, sticky="ew", padx=4, pady=1)
+        cur = [hexval if hexval and HEX_RE.fullmatch(hexval) else None]  # e.g. "none" -> no initial
+        swatch = tk.Label(row, width=3, relief="sunken", bg=cur[0] or "#808080")
+        swatch.pack(side="left")
+        btn = ttk.Button(row, text=f"{label}: {hexval or 'unset'}")
+        btn.pack(side="left", fill="x", expand=True, padx=4)
+
+        def pick():
+            h = colorchooser.askcolor(initialcolor=cur[0], title=label, parent=self.root)[1]
+            if h:
+                cur[0] = h
+                swatch.config(bg=h)
+                btn.config(text=f"{label}: {h}")
+                on_pick(h)
+
+        btn.config(command=pick)
+
+    # --- changes --------------------------------------------------------
+    def set_const(self, name, v):
+        self.vals[name] = v
+        self.schedule()
+
+    def set_font(self, v):
+        self.font_scale.config(label="font_size")
+        self.set_conf("font_size", f"{v:g}")
+
+    def set_conf(self, key, value):
+        self.conf_changes[key] = value
+        self.schedule()
+
+    def schedule(self):
+        if self.pending:
+            self.root.after_cancel(self.pending)
+        self.pending = self.root.after(200, self.flush)
+
+    def flush(self):
+        """Apply the pending debounced change now, if any."""
+        if self.pending:
+            self.root.after_cancel(self.pending)
+            self.pending = None
+            self.apply()
+
+    def apply(self):
+        act = self.act
+        try:
+            self.write(act.pipeline, rewrite_pipeline(read(act.pipeline), act.consts, self.vals))
+            if self.conf_changes:
+                text = read(act.conf)
+                for k, v in self.conf_changes.items():
+                    text = conf_set(text, k, v)
+                self.write(act.conf, text)
+                self.conf_changes.clear()
+        except OSError as e:
+            self.status["text"] = f"write failed: {e}"
+            return
+        self.reload("applied")
+
+    def write(self, path, text):
+        """atomic_write, snapshotting the file on first touch for Revert."""
+        old = read(path)
+        self.snap.setdefault(path, old)
+        if text != old:
+            atomic_write(path, text)
+
+    def reload(self, msg):
+        self.status["text"] = msg if reload_kitty() else f"{msg}; WARNING: no kitty process for SIGUSR1"
+
+    # --- actions --------------------------------------------------------
+    def switch(self, name):
+        self.flush()
+        if name == self.act.name:
+            return
+        kc = os.path.join(CFG, "kitty.conf")
+        try:
+            self.write(kc, switch_include(read(kc), CFG, list_crt_configs(CFG), name))
+            self.load()
+        except (OSError, DetectError) as e:
+            self.choice.set(self.act.name)
+            messagebox.showerror(TITLE, str(e))
+            return
+        self.reload(f"switched to {name}")
+        if self.act.name != name:
+            messagebox.showerror(TITLE, f"Selected '{name}' but active is '{self.act.name}': "
+                                        "an include outside kitty.conf wins. Fix includes by hand.")
+
+    def save_as(self):
+        new = simpledialog.askstring(TITLE, "New config name:", parent=self.root)
+        if not new:
+            return
+        self.flush()
+        try:
+            err = clone_config(CFG, self.act, new)
+        except OSError as e:
+            err = str(e)
+        if err:
+            messagebox.showerror(TITLE, err)
+            return
+        self.switch(new)
+
+    def revert(self):
+        if self.pending:
+            self.root.after_cancel(self.pending)
+            self.pending = None
+        self.conf_changes.clear()
+        try:
+            for path, text in self.snap.items():
+                atomic_write(path, text)
+            self.load()
+        except (OSError, DetectError) as e:
+            messagebox.showerror(TITLE, str(e))
+            return
+        self.reload("reverted")
+
+    def defaults(self):
+        self.flush()
+        self.vals = {n: d for n, (_, d) in self.act.consts.items()}
+        self.apply()
+        try:
+            self.load()
+        except (OSError, DetectError) as e:
+            messagebox.showerror(TITLE, str(e))
+
+    def close(self):
+        self.flush()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    root.title(TITLE)
+    try:
+        App(root)
+    except (DetectError, OSError) as e:
+        root.withdraw()
+        messagebox.showerror(TITLE, str(e))
+        sys.exit(1)
+    root.mainloop()
 
 # === selftest ===
 TESTS = []
@@ -413,8 +638,12 @@ def test_clone_config():
         assert read(os.path.join(d, "kitty.conf")) == "include ./old.conf\n"  # switching is the caller's job
 
 
+@test
+def test_slider_range():
+    assert slider_range("NOISE", 0.05) == (0, 0.5, 0.005)
+    assert slider_range("UNKNOWN", 3.0) == (0.0, 6.0, 0.03)
+    assert slider_range("UNKNOWN", 0.1) == (0.0, 1.0, 0.005)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--selftest"]:
-        selftest()
-    else:
-        sys.exit("usage: kitty-configurator --selftest")
+    selftest() if sys.argv[1:] == ["--selftest"] else main()
