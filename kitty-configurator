@@ -161,9 +161,17 @@ def detect(cfgdir=CFG):
 
 def list_crt_configs(cfgdir):
     """Stems of top-level *.conf (except kitty.conf) with an uncommented custom_shaders line."""
-    return sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(cfgdir, "*.conf"))
-                  if os.path.basename(p) != "kitty.conf"
-                  and any(SHADER_KEY_RE.match(l) for l in read(p).splitlines()))
+    names = []
+    for p in glob.glob(os.path.join(cfgdir, "*.conf")):
+        if os.path.basename(p) == "kitty.conf":
+            continue
+        try:
+            lines = read(p).splitlines()
+        except (OSError, ValueError):  # dangling symlink, unreadable or non-UTF-8: not a listable config
+            continue
+        if any(SHADER_KEY_RE.match(l) for l in lines):
+            names.append(os.path.basename(p)[:-5])
+    return sorted(names)
 
 
 def switch_include(text, cfgdir, names, selected):
@@ -276,10 +284,13 @@ class App:
     # --- building -------------------------------------------------------
     def load(self):
         """(Re)detect the active config and rebuild every control from disk."""
-        act = self.act = detect()
-        self.vals = current_values(read(act.pipeline), act.consts)
+        self.conf_changes.clear()
+        act = detect()
+        vals = current_values(read(act.pipeline), act.consts)
         own = read(act.conf).splitlines()
-        self.combo["values"] = list_crt_configs(CFG)
+        names = list_crt_configs(CFG)
+        self.act, self.vals = act, vals
+        self.combo["values"] = names
         self.choice.set(act.name)
         if self.body:
             self.body.destroy()
@@ -401,7 +412,7 @@ class App:
         try:
             self.write(kc, switch_include(old, CFG, list_crt_configs(CFG), name))
             self.load()
-        except (OSError, DetectError) as e:
+        except (OSError, ValueError, DetectError) as e:
             with contextlib.suppress(OSError):
                 atomic_write(kc, old)  # don't leave kitty.conf switched while the UI shows the old config
             self.choice.set(self.act.name)
@@ -435,7 +446,7 @@ class App:
             for path, text in self.snap.items():
                 atomic_write(path, text)
             self.load()
-        except (OSError, DetectError) as e:
+        except (OSError, ValueError, DetectError) as e:
             messagebox.showerror(TITLE, str(e))
             return
         self.reload("reverted")
@@ -446,7 +457,7 @@ class App:
         self.apply()
         try:
             self.load()
-        except (OSError, DetectError) as e:
+        except (OSError, ValueError, DetectError) as e:
             messagebox.showerror(TITLE, str(e))
 
     def close(self):
@@ -459,7 +470,7 @@ def main():
     root.title(TITLE)
     try:
         App(root)
-    except (DetectError, OSError) as e:
+    except (DetectError, OSError, ValueError) as e:
         root.withdraw()
         messagebox.showerror(TITLE, str(e))
         sys.exit(1)
@@ -561,7 +572,7 @@ def test_conf_get_set():
 def test_color_roundtrip():
     for h in ("#000000", "#ffffff", "#3ce77a", "#3cff7a", "#010203", "#808080"):
         assert linear3_to_hex(hex_to_linear3(h)) == h, h
-    assert linear3_to_hex((0.045, 0.8, 0.2)) == "#3ce77c"  # controller ruling (brief said #3ce77a)
+    assert linear3_to_hex((0.045, 0.8, 0.2)) == "#3ce77c"  # plan formula yields #3ce77c; slang comment is approximate
     assert linear3_to_hex((2.0, -1.0, 0.0)) == "#ff0000"  # clamped
 
 
@@ -604,6 +615,8 @@ def test_list_and_switch():
                   "plain.conf": "font_size 9\n", "c.conf": "#custom_shaders c\n"})
         names = list_crt_configs(d)
         assert names == ["a", "b"], names
+        os.symlink(os.path.join(d, "missing"), os.path.join(d, "x.conf"))  # dangling
+        assert list_crt_configs(d) == ["a", "b"]
         kc = "# include ./b.conf\ninclude ./a.conf\ninclude ./plain.conf\n# include files like this\n"
         assert switch_include(kc, d, names, "b") == \
             "include ./b.conf\n# include ./a.conf\ninclude ./plain.conf\n# include files like this\n"
