@@ -1,0 +1,19 @@
+# Green phosphor CRT (cool-retro-term style). Tune any static const of
+# retro-green.slang here, e.g.:
+#   var float CURVATURE = 0.4
+#   var float NOISE = 0
+#   var float SATURATION = 0.3
+
+var float MARGIN = 0.01
+var float SATURATION = 0.1
+var float GLOW_RADIUS = 3.5
+var float GLOW_STRENGTH = 0.6
+var float AMBIENT = 0.008
+var float SCANLINES = 0.3
+var float SCAN_PERIOD = 5
+startgroup
+    # 50ms = 20fps, needed for animated noise/flicker.
+    # Set 0 (plus NOISE/FLICKER 0) for a static look with zero idle redraws.
+    animation_step 50
+    shaders retro-green
+endgroup
