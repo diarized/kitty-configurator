@@ -24,6 +24,7 @@ static const float FLICKER = 0.025f;
 static const float VIGNETTE = 0.45f;
 static const float CONTRAST = 1.0f;        // pivot 0.5
 static const float BRIGHTNESS = 1.0f;
+static const float LEVEL_MIX = 0.0f;       // 0 = brightest channel, 1 = luminance (separates colored bg from gray text)
 
 float2
 warp(float2 uv) {
@@ -45,7 +46,10 @@ hash(float2 p) {
 }
 
 float
-level(float3 c) { return max(c.r, max(c.g, c.b)); }
+level(float3 c) {
+    // Rec.709 luma; equals max() for grays, so white text stays full brightness
+    return lerp(max(c.r, max(c.g, c.b)), dot(c, float3(0.2126f, 0.7152f, 0.0722f)), LEVEL_MIX);
+}
 
 // signed distance (px) to the rounded glass edge, negative inside
 float
