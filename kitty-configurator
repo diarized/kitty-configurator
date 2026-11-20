@@ -254,7 +254,7 @@ RANGES = {  # name: (lo, hi, step); others fall back to slider_range()
     "SATURATION": (0, 1, 0.01), "GLOW_RADIUS": (0, 20, 0.5), "GLOW_STRENGTH": (0, 2, 0.01),
     "AMBIENT": (0, 0.1, 0.001), "SCANLINES": (0, 1, 0.01), "SCAN_PERIOD": (1, 8, 0.5),
     "NOISE": (0, 0.5, 0.005), "FLICKER": (0, 0.2, 0.005), "VIGNETTE": (0, 1.5, 0.01),
-    "CONTRAST": (0.5, 2, 0.01), "BRIGHTNESS": (0.2, 2, 0.01),
+    "CONTRAST": (0.5, 2, 0.01), "BRIGHTNESS": (0.2, 2, 0.01), "PERSISTENCE": (0, 500, 10),
 }
 
 
@@ -659,6 +659,25 @@ def test_slider_range():
     assert slider_range("NOISE", 0.05) == (0, 0.5, 0.005)
     assert slider_range("UNKNOWN", 3.0) == (0.0, 6.0, 0.03)
     assert slider_range("UNKNOWN", 0.1) == (0.0, 1.0, 0.005)
+    assert slider_range("PERSISTENCE", 250.0) == (0, 500, 10)
+
+
+@test
+def test_multigroup_pipeline():
+    """Phosphor-decay layout: persist texture, one shader in two groups, CRT last."""
+    pipe = ("textures persist\nvar float A = 2\n"
+            "startgroup\n    shaders decay\nendgroup\n"
+            "startgroup\n    shaders decay\n    output_texture persist\nendgroup\n"
+            "startgroup\n    animation_step 16\n    shaders crt\nendgroup\n")
+    with tempfile.TemporaryDirectory() as d:
+        _tree(d, {"kitty.conf": "custom_shaders p\n", "shaders/p.pipeline": pipe,
+                  "shaders/decay.slang": "static const float PERSISTENCE = 250.0f;\n",
+                  "shaders/crt.slang": "static const float A = 1.0f;\n"})
+        a = detect(d)
+        assert a.consts == {"PERSISTENCE": ("float", 250.0), "A": ("float", 1.0)}, a.consts
+        assert current_values(pipe, a.consts) == {"PERSISTENCE": 250.0, "A": 2.0}
+        out = rewrite_pipeline(pipe, a.consts, {"PERSISTENCE": 100.0, "A": 1.0})
+        assert out == pipe.replace("var float A = 2\n", "var float PERSISTENCE = 100\n"), out
 
 
 if __name__ == "__main__":

@@ -14,9 +14,19 @@ var float SCANLINES = 0.3
 var float SCAN_PERIOD = 5
 var float NOISE = 0
 var float LEVEL_MIX = 0.3
+textures persist
 startgroup
-    # 50ms = 20fps, needed for animated noise/flicker.
-    # Set 0 (plus NOISE/FLICKER 0) for a static look with zero idle redraws.
-    animation_step 50
+    # phosphor afterglow: max(now, last frame decayed) -> backbuffer (PERSISTENCE ms, 0 = off)
+    shaders phosphor-decay
+endgroup
+startgroup
+    # copy the decayed frame into persist for the next frame
+    shaders phosphor-decay
+    output_texture persist
+endgroup
+startgroup
+    # 16ms = 60fps, keeps the afterglow fade smooth (50 = 20fps is enough for noise/flicker only).
+    # 0 gives a static look with zero idle redraws, but then the afterglow freezes until the next redraw.
+    animation_step 16
     shaders retro-green
 endgroup

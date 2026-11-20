@@ -93,6 +93,7 @@ Slider ranges (unknown consts fall back to `0 … max(1, 2×default)`, step = ra
 | VIGNETTE | 0–1.5 | 0.01 |
 | CONTRAST | 0.5–2 | 0.01 |
 | BRIGHTNESS | 0.2–2 | 0.01 |
+| PERSISTENCE (ms, `phosphor-decay.slang`) | 0–500 | 10 |
 
 ## Actions
 
