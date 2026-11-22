@@ -39,8 +39,26 @@ Key invariants:
 
 ## `config/kitty/` is the live config
 
-`~/.config/kitty/retro-green.conf` and `~/.config/kitty/shaders/retro-green.{pipeline,slang}` are **symlinks into this repo's `config/kitty/`**. Consequences:
+`~/.config/kitty/retro-green.conf`, `~/.config/kitty/shaders/retro-green.{pipeline,slang}` and `~/.config/kitty/shaders/phosphor-decay.slang` are **symlinks into this repo's `config/kitty/`**. Consequences:
 
 - Editing those repo files edits the live kitty config; the GUI's writes land here too (`atomic_write` resolves symlinks via `realpath`), so they show up in `git status`.
 - Use symlinks, not hardlinks, for any further linked files: `os.replace` (and many editors) swap the inode and silently break hardlinks.
 - Configs created by Save as… land in `~/.config/kitty/` as plain files, not in the repo.
+
+## Phosphor afterglow (`retro-green.pipeline`)
+
+Pixels that go dark (deleted text, cursor blink, scrolled-away lines) leave a trace that fades out over `PERSISTENCE` ms (const in `phosphor-decay.slang`, 0 = off, slider 0–500). New pixels light up instantly. The pipeline declares `textures persist` and runs three groups:
+
+| Group | Shader | Output | Does |
+|---|---|---|---|
+| 0 | `phosphor-decay` | backbuffer | `max(now, persist · e^(-3·dt/PERSISTENCE) − 1/255)` → ~5% left after `PERSISTENCE` ms |
+| 1 | `phosphor-decay` | `persist` | copies the decayed frame for the next frame (`t.group == 1` branch) |
+| 2 | `retro-green` | backbuffer | CRT effect on the decayed frame, so text and glow fade together |
+
+Constraints behind this layout (verified on kitty 0.51):
+
+- A group cannot sample the texture it writes; kitty silently substitutes the backbuffer. Hence the separate copy group.
+- The decay logic must stay out of `retro-green.slang`: kitty applies `pointer_map` from every always-on full-screen group, so it would warp mouse coordinates twice.
+- `dt` comes from `d.time_since_last_render`; the `−1/255` keeps an 8-bit `persist` texture from sticking at a faint ghost.
+- The fade only advances while kitty redraws: `animation_step 16` (60 fps) keeps it smooth; `0` freezes the trace until the next content change.
+- `rewrite_pipeline` re-inserts `var` lines right before the first `startgroup`, so after a GUI save `textures persist` ends up above the `var` block. Harmless: both are top-level directives.

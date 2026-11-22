@@ -33,6 +33,10 @@ applies-to:
 | `~/.config/kitty/shaders/NAME.pipeline` | Pipeline of the active CRT config; tool writes `var` lines here |
 | `~/.config/kitty/shaders/X.slang` | Shader(s) named by `shaders X` lines in the pipeline; read-only for the tool (defaults source) |
 
+## Phosphor afterglow (shader-side, added 2026-11-20)
+
+`retro-green.pipeline` runs `phosphor-decay.slang` before `retro-green.slang`: pixels that go dark fade out over `PERSISTENCE` ms using kitty's `persist` texture (previous frame). The tool needs no special handling: `detect` merges consts from every `shaders` token, so `PERSISTENCE` appears as a slider (range in the table below). Pipeline layout and kitty constraints: `CLAUDE.md` → "Phosphor afterglow".
+
 ## One-time shader edit (not part of the tool)
 
 Add to `~/.config/kitty/shaders/retro-green.slang`:
