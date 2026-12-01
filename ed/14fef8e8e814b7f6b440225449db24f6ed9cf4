@@ -1,0 +1,27 @@
+config/kitty/amber-crt.conf
+  s_a50d6ba1184cde::t_8ad600eefdd91d 1-15
+config/kitty/current-theme.conf
+  s_a50d6ba1184cde::t_689edacd6ed292 1-67
+config/kitty/kitty.conf
+  s_a50d6ba1184cde::t_373696fa13971f 1-39
+config/kitty/shaders/amber-crt.pipeline
+  s_a50d6ba1184cde::t_07ebe596e1a2c5 1-17
+config/kitty/shaders/amber-crt.slang
+  s_a50d6ba1184cde::t_0170db85048e2c 1-103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ed14fef8e8e814b7f6b440225449db24f6ed9cf4",
+  "prompts": {},
+  "sessions": {
+    "s_a50d6ba1184cde": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "157889b3-da1c-41fe-aefb-5a098c37817d",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Artur Kaminski <arturnk@papayaglobal.com>"
+    }
+  }
+}
