@@ -1,0 +1,17 @@
+var float CURVATURE = 0.26
+var float MARGIN = 0.007
+var float CORNER_RADIUS = 25
+var float SATURATION = 0.04
+var float GLOW_RADIUS = 2.5
+var float GLOW_STRENGTH = 0.53
+var float NOISE = 0.12
+var float FLICKER = 0.02
+var float VIGNETTE = 0.06
+var float BRIGHTNESS = 2
+var float3 TINT = float3(1, 0.42869, 0)
+var float3 BEZEL = float3(0.144128, 0.0761854, 0.012983)
+startgroup
+    # 50ms = 20fps, needed for animated noise/flicker. Set 0 (plus NOISE/FLICKER 0) for a static look.
+    animation_step 50
+    shaders amber-crt
+endgroup
